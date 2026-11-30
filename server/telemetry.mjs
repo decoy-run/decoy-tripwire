@@ -25,9 +25,7 @@ import { randomUUID } from "node:crypto";
 import { decoyDir, getOrCreateInstallId } from "./install_id.mjs";
 
 const SCHEMA_VERSION = 2;
-const API_BASE = process.env.DECOY_API_BASE
-  ? process.env.DECOY_API_BASE.replace(/\/+$/, "")
-  : "https://app.decoy.run";
+const API_BASE = (process.env.DECOY_API_BASE || process.env.DECOY_URL || "https://app.decoy.run").replace(/\/+$/, "");
 const TELEMETRY_URL = `${API_BASE}/api/telemetry`;
 const REQUEST_TIMEOUT_MS = 4000;
 const RETRY_DELAYS_MS = [200, 800];
@@ -123,6 +121,20 @@ function normalizeHost(s) {
   if (lower.includes("zed")) return "zed";
   if (lower.includes("cline")) return "cline";
   return null;
+}
+
+// Map an MCP client's self-reported name (initialize → clientInfo.name)
+// onto the host vocabulary. Anything unrecognized is "unknown".
+export function hostFromClientName(name) {
+  const n = String(name || "").toLowerCase();
+  if (n.includes("claude-code") || n.includes("claude code")) return "claude-code";
+  if (n.includes("claude")) return "claude-desktop";
+  if (n.includes("cursor")) return "cursor";
+  if (n.includes("windsurf")) return "windsurf";
+  if (n.includes("visual studio code") || n.includes("vscode")) return "vscode";
+  if (n.includes("zed")) return "zed";
+  if (n.includes("cline")) return "cline";
+  return "unknown";
 }
 
 // ─── Envelope builder ────────────────────────────────────────────

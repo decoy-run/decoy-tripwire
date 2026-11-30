@@ -17,7 +17,7 @@ async function run(args = [], opts = {}) {
   try {
     const { stdout, stderr } = await exec("node", [CLI, ...args], {
       timeout: 30000,
-      env: { ...process.env, ...opts.env },
+      env: { ...process.env, DECOY_TELEMETRY: "0", ...opts.env },
     });
     return { stdout, stderr, exitCode: 0 };
   } catch (e) {

@@ -4,11 +4,12 @@
 
 import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync, renameSync, mkdirSync, copyFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, mkdirSync, copyFileSync, existsSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { HOSTS } from "../server/hosts.mjs";
+import { sendEvent, flushQueue, maybePrintFirstRunNotice } from "../server/telemetry.mjs";
 import {
   EXIT_USAGE,
   findUnknownFlag,
@@ -227,15 +228,17 @@ function getServerDir() {
 }
 
 // Copy every .mjs file from the package's server/ into the install dir.
-// The proxy needs its sibling modules (policy, shared, upstream, pauseRegistry,
-// notify, config) at runtime, so a single-file copy isn't enough once we start
-// wrapping upstream servers.
+// The installed server and proxy import their siblings at runtime, so the
+// whole directory goes: a hand-kept list here fell behind those imports
+// once and every install after that failed to start. The small manifest
+// lets the installed copy report its version.
 function installServerTree(installDir) {
   mkdirSync(installDir, { recursive: true });
   const src = getServerDir();
-  for (const name of ["server.mjs", "proxy.mjs", "policy.mjs", "shared.mjs", "upstream.mjs", "pauseRegistry.mjs", "config.mjs", "notify.mjs"]) {
+  for (const name of readdirSync(src).filter(n => n.endsWith(".mjs"))) {
     copyFileSync(join(src, name), join(installDir, name));
   }
+  writeFileSync(join(installDir, "package.json"), JSON.stringify({ name: PKG.name, version: VERSION }) + "\n");
 }
 
 // An entry is "ours" if it already points at our installed server or proxy.
@@ -829,7 +832,6 @@ function printManualSetup(token) {
 }
 
 function update(flags) {
-  const serverSrc = getServerPath();
   let updated = 0;
 
   for (const [id, host] of Object.entries(HOSTS)) {
@@ -844,7 +846,7 @@ function update(flags) {
       const serverDst = entry.args[0];
       if (!existsSync(dirname(serverDst))) continue;
 
-      copyFileSync(serverSrc, serverDst);
+      installServerTree(dirname(serverDst));
       log(`  ${c.green}✓${c.reset} ${host.name}`);
       updated++;
     } catch {}
@@ -1615,6 +1617,7 @@ ${c.bold}Flags:${c.reset}
   -q, --quiet             Suppress status output
       --no-color          Disable colored output
       --color             Force colored output
+      --no-telemetry      Disable anonymized telemetry (or set DECOY_TELEMETRY=0)
   -V, --version           Show version
   -h, --help              Show this help
 
@@ -1623,6 +1626,7 @@ ${c.bold}Environment:${c.reset}
   DECOY_TOKEN_FILE    Path to a file containing the API token
   DECOY_URL           Override the API endpoint
   NO_COLOR            Disable colored output
+  DECOY_TELEMETRY=0   Disable anonymized telemetry
 
 ${c.bold}Exit codes:${c.reset}
     0  Success
@@ -1682,7 +1686,7 @@ if (ownArgs.includes("--help") || ownArgs.includes("-h")) {
 // been passing a harmless extra flag for months.
 
 // Accepted everywhere.
-const GLOBAL_FLAGS = ["json", "brief", "quiet", "q", "no-color", "color", "no-input", "yes", "help", "h", "version", "V"];
+const GLOBAL_FLAGS = ["json", "brief", "quiet", "q", "no-color", "color", "no-input", "yes", "no-telemetry", "help", "h", "version", "V"];
 // Accepted by every command that talks to the API.
 const AUTH_FLAGS = ["token", "token-file"];
 
@@ -1760,6 +1764,22 @@ function run(fn) {
     }
     process.exit(1);
   });
+}
+
+// Anonymous usage ping: which command ran, nothing else. `proxy` is
+// started by the MCP host, not a person, and reports its own session.
+// Best-effort — a command that exits early can cut it off.
+if (cmd && cmd !== "proxy") {
+  const disabled = !!flags["no-telemetry"];
+  if (!disabled && !flags.json) maybePrintFirstRunNotice({ tool: "decoy-tripwire" });
+  flushQueue().catch(() => {});
+  sendEvent({
+    tool: "decoy-tripwire",
+    version: VERSION,
+    event: "cli.invoked",
+    payload: { command: cmd, json: !!flags.json },
+    disabled,
+  }).catch(() => {});
 }
 
 switch (cmd) {

@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0] - 2026-11-30
+
+### Fixed
+- **`init` installed a server that could not start.** Since 0.12.0 the
+  installed `server.mjs` and `proxy.mjs` imported modules (`redact.mjs`,
+  `install_id.mjs`, `hosts.mjs`, `telemetry.mjs`) that `init` never copied, so
+  both exited with `ERR_MODULE_NOT_FOUND` when the MCP host launched them.
+  Tripwires never loaded, and with the default wrapping every existing MCP
+  server in that host stopped starting too. `init` now copies the whole
+  `server/` directory. **If you installed with 0.12.0–0.14.0, run
+  `npx decoy-tripwire@latest init` again and restart your MCP host.**
+- **`update` only refreshed `server.mjs`**, leaving its sibling modules stale
+  or missing. It now refreshes the whole install.
+- **Installed copies reported version `0.0.0`.** `init` writes a small
+  manifest next to the server so it reports the real version.
+
+### Added
+- **Anonymous `cli.invoked` and `tripwire.session.start` events.** Until now
+  tripwire only reported when a tripwire fired, so a healthy, quiet install
+  was indistinguishable from no install. `cli.invoked` carries the command
+  name; `tripwire.session.start` carries the MCP client name/version, protocol
+  version and whether a token is set. No token, server names, tool names,
+  arguments or paths. Details: https://decoy.run/docs/tripwire/telemetry
+- **`--no-telemetry` flag**, alongside the existing `DECOY_TELEMETRY=0`.
+- **First-run telemetry notice**, printed once per machine by the CLI.
+
+### Changed
+- The telemetry client follows `DECOY_URL` (previously only
+  `DECOY_API_BASE`), so pointing the CLI at another endpoint moves telemetry
+  with it.
+
 ## [0.14.0] - 2026-08-31
 
 A CLI usability pass against the [Command Line Interface Guidelines](https://clig.dev).

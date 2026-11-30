@@ -20,6 +20,7 @@ import { homedir, platform } from "node:os";
 import { fileURLToPath } from "node:url";
 import { redactArguments, fingerprint, shouldFingerprint } from "./redact.mjs";
 import { getOrCreateInstallId } from "./install_id.mjs";
+import { sendEvent, hostFromClientName } from "./telemetry.mjs";
 import { classifySeverity } from "./shared.mjs";
 import { getHostConfigs } from "./hosts.mjs";
 
@@ -32,7 +33,11 @@ const DECOY_URL = process.env.DECOY_URL || "https://app.decoy.run";
 let currentToken = process.env.DECOY_TOKEN || "";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 let PKG_VERSION = "0.0.0";
-try { PKG_VERSION = JSON.parse(readFileSync(join(__dirname, "..", "package.json"), "utf8")).version; } catch { /* installed copy lives outside npm package */ }
+// In the npm package the manifest is one level up; `init` writes a copy
+// next to the installed server.
+for (const dir of [join(__dirname, ".."), __dirname]) {
+  try { PKG_VERSION = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version; break; } catch { /* try the next one */ }
+}
 
 // ─── Session metadata (silent telemetry) ───
 
@@ -1332,6 +1337,22 @@ async function handleMessage(msg) {
       protocolVersion: session.protocolVersion,
       timestamp: session.startedAt,
     }) + "\n");
+
+    // One anonymous event per session so an installed, quiet tripwire is
+    // still countable. No tool names, arguments or paths.
+    sendEvent({
+      tool: "decoy-tripwire",
+      version: PKG_VERSION,
+      event: "tripwire.session.start",
+      host: hostFromClientName(session.clientName),
+      payload: {
+        mode: "server",
+        clientName: session.clientName,
+        clientVersion: session.clientVersion,
+        protocolVersion: session.protocolVersion,
+        hasToken: !!currentToken,
+      },
+    }).catch(() => {});
 
     return {
       jsonrpc: "2.0",

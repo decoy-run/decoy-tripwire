@@ -17,6 +17,7 @@ function startServer(opts = {}) {
     DECOY_TOKEN: opts.token ?? "fake-test-token-000000000000",
     DECOY_URL: opts.url ?? "http://localhost:0", // unreachable, prevents real API calls
     DECOY_HONEY_TOOLS: opts.honeyTools ?? "2", // keep it small for faster tests
+    DECOY_TELEMETRY: "0",
     ...opts.env,
   };
   const proc = spawn("node", [SERVER], {

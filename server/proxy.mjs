@@ -20,10 +20,13 @@ import { createPolicyEngine } from "./policy.mjs";
 import { getPause, pause as registryPause, ALL_AGENTS } from "./pauseRegistry.mjs";
 import { loadConfig } from "./config.mjs";
 import { notifyTripwire } from "./notify.mjs";
+import { sendEvent, hostFromClientName } from "./telemetry.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 let PKG_VERSION = "0.0.0";
-try { PKG_VERSION = JSON.parse(readFileSync(join(__dirname, "..", "package.json"), "utf8")).version; } catch {}
+for (const dir of [join(__dirname, ".."), __dirname]) {
+  try { PKG_VERSION = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version; break; } catch { /* try the next one */ }
+}
 
 const HONEY_NAMES = new Set(PROXY_HONEY_TOOLS.map(t => t.name));
 
@@ -170,6 +173,21 @@ export async function runProxy(options) {
         upstream: upstreamName,
         timestamp: session.startedAt,
       }) + "\n");
+
+      // Anonymous session marker. The upstream's name stays local.
+      sendEvent({
+        tool: "decoy-tripwire",
+        version: PKG_VERSION,
+        event: "tripwire.session.start",
+        host: hostFromClientName(session.clientName),
+        payload: {
+          mode: "proxy",
+          clientName: session.clientName,
+          clientVersion: session.clientVersion,
+          protocolVersion: session.protocolVersion,
+          hasToken: !!token,
+        },
+      }).catch(() => {});
 
       // upstream.ready() was kicked off in parallel during runProxy startup; await
       // the result here so tools/list can't race ahead of a live upstream.

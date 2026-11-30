@@ -55,6 +55,7 @@ function startProxy(upstream, extraArgs = []) {
       DECOY_TOKEN: "",
       DECOY_URL: "http://localhost:0",
       DECOY_HOME: decoyHome,
+      DECOY_TELEMETRY: "0",
     },
   });
   return proc;
