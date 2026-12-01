@@ -33,8 +33,9 @@ function sendMessage(proc, msg) {
 }
 
 // Read exactly one JSON-RPC response from stdout.
-// Resolves with the parsed object, or rejects on timeout.
-function readResponse(proc, timeoutMs = 5000) {
+// Resolves with the parsed object, or rejects on timeout. 15s because macOS
+// CI runners occasionally take over 5s to answer a single message.
+function readResponse(proc, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
     let buffer = "";
     const timer = setTimeout(() => {
