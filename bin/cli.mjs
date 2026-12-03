@@ -301,6 +301,8 @@ function parseHostFlag(value, detected) {
 
 // Says what init is about to do, before it does any of it.
 function printInstallPlan(ids, { wrap = false, numbered = false } = {}) {
+  // --quiet must not hide what is about to be changed.
+  const log = msg => process.stderr.write(msg + "\n");
   log("");
   log(`  ${c.bold}Here's what this will change:${c.reset}`);
   log("");
@@ -415,6 +417,7 @@ async function init(flags) {
   // email to find out what this does to their machine.
   const targets = await chooseHosts(flags, { wrap });
   if (targets === null) return;
+  reportInvocation();
 
   // --no-account: install server with empty token, let agent self-signup
   if (flags["no-account"]) {
@@ -555,6 +558,7 @@ async function login(flags) {
   // Install
   const targets = await chooseHosts(flags);
   if (targets === null) return;
+  reportInvocation();
   const installed = installAll(targets, token);
   if (installed.length === 0) return;
 
@@ -772,6 +776,11 @@ async function uninstall(flags) {
     }
   }
 
+  // Report before the files go, and give it a moment: anything still in
+  // flight when we exit would otherwise write its retry queue back into the
+  // folder we just cleaned.
+  await Promise.race([reportInvocation(), new Promise(r => setTimeout(r, 1500))]);
+
   for (const { host } of touched) {
     const r = uninstallFromHost(host);
     const did = [];
@@ -797,10 +806,11 @@ async function uninstall(flags) {
   log("");
   if (touched.length) log(`  Restart your MCP hosts to complete removal.`);
   if (existsSync(decoyHome())) {
-    log(`  ${c.dim}${tildify(decoyHome())} is still there: decoy-scan and decoy-redteam keep their token and settings in it.${c.reset}`);
+    log(`  ${c.dim}${tildify(decoyHome())} is still there because decoy-scan or decoy-redteam has files in it.${c.reset}`);
     log(`  ${c.dim}To remove that too: rm -rf ${tildify(decoyHome())}${c.reset}`);
   }
   log("");
+  process.exit(0);
 }
 
 function printManualSetup(token) {
@@ -1776,17 +1786,23 @@ function run(fn) {
 // Anonymous usage ping: which command ran, nothing else. `proxy` is
 // started by the MCP host, not a person, and reports its own session.
 // Best-effort — a command that exits early can cut it off.
-if (cmd && cmd !== "proxy") {
+function reportInvocation() {
   const disabled = !!flags["no-telemetry"];
   if (!disabled && !flags.json) maybePrintFirstRunNotice({ tool: "decoy-tripwire" });
   flushQueue().catch(() => {});
-  sendEvent({
+  return sendEvent({
     tool: "decoy-tripwire",
     version: VERSION,
     event: "cli.invoked",
     payload: { command: cmd, json: !!flags.json },
     disabled,
   }).catch(() => {});
+}
+
+// init and login report once the user has agreed to the install, so backing
+// out leaves no file and sends nothing. uninstall reports before it cleans up.
+if (cmd && !["proxy", "init", "setup", "login", "uninstall", "remove"].includes(cmd)) {
+  reportInvocation();
 }
 
 switch (cmd) {

@@ -360,12 +360,14 @@ function fakeMachine() {
     claudeDesktop: join(desktopDir, "claude_desktop_config.json"),
     serverDir: join(home, ".decoy", "server"),
     // DECOY_URL skips the live token check. DECOY_HOME is cleared so the
-    // install folder lands inside the fake home.
+    // install folder lands inside the fake home. Telemetry is on, as it is
+    // for a real user, and has nowhere to go.
     env: {
       ...(isWin ? { USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming") } : { HOME: home }),
       DECOY_URL: "http://127.0.0.1:9",
       DECOY_HOME: "",
       DECOY_TOKEN: "",
+      DECOY_TELEMETRY: "1",
     },
   };
 }

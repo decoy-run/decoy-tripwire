@@ -274,20 +274,26 @@ export function uninstallFromHost(host) {
   return result;
 }
 
-// The shared install folder plus the state only tripwire writes. The rest of
-// ~/.decoy belongs to decoy-scan and decoy-redteam as well.
+// The shared install folder plus the state only tripwire writes.
 export function removeSharedFiles() {
   const removed = [];
   const dir = installDir();
   if (removeInstallDir(dir)) removed.push(dir);
-  for (const name of ["pause.json", "policy.json"]) {
+  for (const name of ["pause.json", "policy.json", "config.json"]) {
     const file = join(decoyHome(), name);
     if (existsSync(file)) {
       rmSync(file, { force: true });
       removed.push(file);
     }
   }
-  // Only goes if nothing else is in it.
-  try { rmdirSync(decoyHome()); } catch {}
+  // The install id and telemetry files are shared with decoy-scan and
+  // decoy-redteam. They go, with the folder, only when nothing else is here.
+  const shared = ["install_id", "telemetry-notice-shown", "telemetry-queue.jsonl"];
+  try {
+    if (readdirSync(decoyHome()).every(n => shared.includes(n))) {
+      for (const name of shared) rmSync(join(decoyHome(), name), { force: true });
+      rmdirSync(decoyHome());
+    }
+  } catch {}
   return removed;
 }

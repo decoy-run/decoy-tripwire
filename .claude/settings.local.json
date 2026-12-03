@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(node bin/cli.mjs scan 2>/dev/null)",
+      "Bash(node bin/cli.mjs 2>/dev/null | head -8)",
+      "Bash(wc:*)",
+      "Bash(find /Users/tony/Development/decoy/decoy-scan -type f -name *.yml -o -name *.yaml)"
+    ]
+  }
+}
