@@ -20,6 +20,7 @@ decoy-tripwire/
 │   ├── upstream.mjs       # Spawn/framing helpers for upstream MCP servers
 │   └── shared.mjs         # Shared utilities (framer, session, emitDecoyEvent)
 ├── bin/cli.mjs            # CLI (npx decoy-tripwire ...)
+├── bin/install.mjs        # What init/uninstall write and remove (imported by tests)
 ├── test/                  # node:test suites — run with `npm test`
 ├── package.json
 ├── README.md
@@ -51,7 +52,9 @@ Handles `init`, `login`, `status`, `test`, `watch`, `agents`, `config`, `upgrade
 
 ### proxy.mjs — Local MCP Proxy
 
-`init` rewrites each MCP host config so upstream servers run through `node proxy.mjs --name <n> -- <original command> <args>`. The proxy intercepts every `tools/call`:
+`init` adds only the `system-tools` server to the hosts the user picks; it prints the plan first and never writes without a `--host` flag or a yes at the prompt. The server files live in one place, `~/.decoy/server`. A config that isn't plain JSON is skipped, never rewritten. `uninstall` must undo everything `init` did: keep the two in step when you change either.
+
+`init --wrap` (opt-in) rewrites the chosen host configs so upstream servers run through `node proxy.mjs --name <n> -- <original command> <args>`. The proxy intercepts every `tools/call`:
 
 1. Reads the pause registry — if the agent is paused (or lockdown mode is on with any pause), denies immediately.
 2. If the call is a tripwire tool (any of `PROXY_HONEY_TOOLS`), returns a fake error AND writes a 10-min pause to the registry + fires a desktop notification.

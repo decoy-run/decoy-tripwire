@@ -641,7 +641,8 @@ function writeTokenToHosts(token) {
       }
 
       entry.env.DECOY_TOKEN = token;
-      copyFileSync(host.path, host.path + ".bak");
+      // Same name init uses, so uninstall finds and removes it.
+      copyFileSync(host.path, host.path + ".bak." + Date.now());
       const tmp = host.path + ".tmp";
       writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n");
       renameSync(tmp, host.path);

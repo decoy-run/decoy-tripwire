@@ -75,25 +75,14 @@ function initialize(file, env) {
   });
 }
 
-function findInstallDir(dir) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const full = join(dir, entry.name);
-    if (entry.name === "decoy" && existsSync(join(full, "server.mjs"))) return full;
-    const nested = findInstallDir(full);
-    if (nested) return nested;
-  }
-  return null;
-}
-
 describe("init install", () => {
   it("installs a server that starts and knows its version", async () => {
     const home = tmpHome();
-    const env = { ...process.env, HOME: home, USERPROFILE: home, DECOY_URL: "http://localhost:0", DECOY_TELEMETRY: "0" };
+    const env = { ...process.env, HOME: home, USERPROFILE: home, DECOY_HOME: "", DECOY_URL: "http://localhost:0", DECOY_TELEMETRY: "0" };
     try {
       await exec("node", [CLI, "init", "--token=fake-test-token-000000000000", "--host=cursor", "--no-input"], { env, timeout: 30000 });
-      const installDir = findInstallDir(home);
-      assert.ok(installDir, "init should create a decoy/ install dir");
+      const installDir = join(home, ".decoy", "server");
+      assert.ok(existsSync(join(installDir, "server.mjs")), "init should install the server under ~/.decoy/server");
 
       // Every sibling an installed module imports must have been copied.
       for (const name of readdirSync(installDir).filter(n => n.endsWith(".mjs"))) {

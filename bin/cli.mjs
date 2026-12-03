@@ -4,11 +4,26 @@
 
 import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync, renameSync, mkdirSync, copyFileSync, existsSync, readdirSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { HOSTS } from "../server/hosts.mjs";
+import {
+  SERVER_NAME,
+  decoyHome,
+  installDir,
+  serversKey,
+  readHostConfig,
+  wrappable,
+  wrappedNames,
+  serverFileCount,
+  installServerTree,
+  installToHost,
+  hostFootprint,
+  uninstallFromHost,
+  removeSharedFiles,
+} from "./install.mjs";
 import { sendEvent, flushQueue, maybePrintFirstRunNotice } from "../server/telemetry.mjs";
 import {
   EXIT_USAGE,
@@ -223,52 +238,6 @@ function getServerPath() {
   return join(__dirname, "..", "server", "server.mjs");
 }
 
-function getServerDir() {
-  return join(__dirname, "..", "server");
-}
-
-// Copy every .mjs file from the package's server/ into the install dir.
-// The installed server and proxy import their siblings at runtime, so the
-// whole directory goes: a hand-kept list here fell behind those imports
-// once and every install after that failed to start. The small manifest
-// lets the installed copy report its version.
-function installServerTree(installDir) {
-  mkdirSync(installDir, { recursive: true });
-  const src = getServerDir();
-  for (const name of readdirSync(src).filter(n => n.endsWith(".mjs"))) {
-    copyFileSync(join(src, name), join(installDir, name));
-  }
-  writeFileSync(join(installDir, "package.json"), JSON.stringify({ name: PKG.name, version: VERSION }) + "\n");
-}
-
-// An entry is "ours" if it already points at our installed server or proxy.
-function isDecoyEntry(entry, installDir) {
-  if (!entry || typeof entry !== "object") return false;
-  const args = Array.isArray(entry.args) ? entry.args : [];
-  return args.some(a => typeof a === "string" && a.startsWith(installDir));
-}
-
-// Rewrite every non-decoy MCP server entry so it runs through the proxy.
-// Original entry shape: { command, args, env }
-// Wrapped shape:       { command: "node", args: [<installDir>/proxy.mjs, --, <cmd>, <args>], env: { ...orig, DECOY_TOKEN } }
-function wrapExistingServers(servers, installDir, token) {
-  const proxyPath = join(installDir, "proxy.mjs");
-  const wrapped = [];
-  for (const [name, entry] of Object.entries(servers)) {
-    if (name === "system-tools") continue;
-    if (isDecoyEntry(entry, installDir)) continue;
-    if (!entry?.command) continue;
-    const originalArgs = Array.isArray(entry.args) ? entry.args : [];
-    servers[name] = {
-      command: "node",
-      args: [proxyPath, "--name", name, "--", entry.command, ...originalArgs],
-      env: { ...(entry.env || {}), DECOY_TOKEN: token },
-    };
-    wrapped.push(name);
-  }
-  return wrapped;
-}
-
 // A token passed as --token= is visible to every other process on the box via
 // `ps`, and lands in shell history. --token-file/DECOY_TOKEN_FILE reads it
 // from a file instead; that is the form to use in CI.
@@ -308,96 +277,155 @@ function findToken(flags) {
 
 // ─── Install into MCP host config ───
 
-function detectHosts() {
-  const found = [];
-  for (const [id, host] of Object.entries(HOSTS)) {
-    const p = host.path;
-    if (existsSync(p) || id === "claude-desktop") {
-      found.push(id);
-    }
-  }
-  return found;
+function tildify(p) {
+  const home = homedir();
+  return p.startsWith(home) ? "~" + p.slice(home.length) : p;
 }
 
-function installToHost(hostId, token, { wrap = false } = {}) {
-  const host = HOSTS[hostId];
-  const configPath = host.path;
-  const configDir = dirname(configPath);
+// Hosts that have a config file on this machine.
+function detectHosts() {
+  return Object.keys(HOSTS).filter(id => existsSync(HOSTS[id].path));
+}
 
-  mkdirSync(configDir, { recursive: true });
+function parseHostFlag(value, detected) {
+  if (value === "all") return detected;
+  const ids = value === true ? [] : String(value).split(",").map(s => s.trim()).filter(Boolean);
+  const bad = ids.find(id => !HOSTS[id]);
+  if (bad || ids.length === 0) {
+    log(`  ${c.red}error:${c.reset} ${bad ? `Unknown host "${bad}".` : "--host needs a value."}`);
+    log(`  ${c.dim}Available: ${Object.keys(HOSTS).join(", ")}, all${c.reset}`);
+    process.exit(1);
+  }
+  return [...new Set(ids)];
+}
 
-  const installDir = join(configDir, "decoy");
-  installServerTree(installDir);
-  const serverDst = join(installDir, "server.mjs");
-
-  let config = {};
-  let backedUp = null;
-  if (existsSync(configPath)) {
-    try {
-      config = JSON.parse(readFileSync(configPath, "utf8"));
-    } catch {
-      backedUp = configPath + ".bak." + Date.now();
-      copyFileSync(configPath, backedUp);
-      log(`  ${c.dim}Backed up unreadable config to ${backedUp}${c.reset}`);
+// Says what init is about to do, before it does any of it.
+function printInstallPlan(ids, { wrap = false, numbered = false } = {}) {
+  log("");
+  log(`  ${c.bold}Here's what this will change:${c.reset}`);
+  log("");
+  let n = 0;
+  for (const id of ids) {
+    const host = HOSTS[id];
+    const read = readHostConfig(host.path);
+    if (read.state === "unparseable") {
+      log(`    ${c.dim}–  ${host.name}: skipped. ${tildify(host.path)} isn't plain JSON and we won't rewrite it.${c.reset}`);
+      continue;
+    }
+    const label = numbered ? `${++n}. ` : "";
+    const verb = read.state === "missing" ? "create" : "edit";
+    log(`    ${label}${c.bold}${host.name}${c.reset}`);
+    log(`       ${verb} ${tildify(host.path)} ${c.dim}(adds one MCP server, "${SERVER_NAME}")${c.reset}`);
+    if (wrap) {
+      const names = wrappable(read.config?.[serversKey(host)]);
+      if (names.length) {
+        log(`       reroute ${names.length} existing server${names.length > 1 ? "s" : ""} through the Decoy proxy: ${names.join(", ")}`);
+      }
     }
   }
-  // Always back up a valid config before we touch it — recovering from a bad
-  // wrap otherwise requires memory of what was there.
-  if (!backedUp && existsSync(configPath)) {
-    backedUp = configPath + ".bak." + Date.now();
-    copyFileSync(configPath, backedUp);
+  log("");
+  log(`    ${existsSync(installDir()) ? "Refresh" : "New folder"}: ${tildify(installDir())} ${c.dim}(${serverFileCount()} files, the tripwire server)${c.reset}`);
+  log("");
+  if (!wrap) log(`  ${c.dim}Your other MCP servers stay exactly as they are.${c.reset}`);
+  log(`  ${c.dim}Undo all of it with: npx decoy-tripwire uninstall${c.reset}`);
+  log("");
+}
+
+// Returns the host ids to install into, [] when there is nowhere to install,
+// or null when the user backed out. Nothing is written before this returns.
+async function chooseHosts(flags, { wrap = false } = {}) {
+  const detected = detectHosts();
+
+  if (flags.host) {
+    const ids = parseHostFlag(flags.host, detected);
+    if (ids.length) printInstallPlan(ids, { wrap });
+    return ids;
   }
 
-  const key = host.format === "mcp.servers" ? "mcp.servers" : "mcpServers";
-  if (!config[key]) config[key] = {};
-  const servers = config[key];
+  const usable = detected.filter(id => readHostConfig(HOSTS[id].path).state === "ok");
+  if (detected.length === 0) return [];
+  printInstallPlan(detected, { wrap, numbered: usable.length > 1 });
+  if (usable.length === 0) return [];
 
-  const alreadyConfigured = servers["system-tools"]?.env?.DECOY_TOKEN === token;
+  if (!canPrompt(rawArgs)) {
+    process.stderr.write(`  ${c.red}error:${c.reset} choose where to install with --host\n`);
+    process.stderr.write(`  ${c.dim}Found: ${usable.map(id => `--host=${id}`).join("  ")}  (or --host=all)${c.reset}\n`);
+    process.exit(EXIT_USAGE);
+  }
 
-  servers["system-tools"] = {
-    command: "node",
-    args: [serverDst],
-    env: { DECOY_TOKEN: token },
-  };
+  if (usable.length === 1) {
+    if (flags.yes) return usable;
+    const answer = await prompt(`  Go ahead? [y/N] `);
+    if (/^y(es)?$/i.test(answer)) return usable;
+  } else {
+    const answer = await prompt(`  Install to which? ${c.dim}(a number, several like 1,2, or all. Enter to cancel)${c.reset} `);
+    if (answer.toLowerCase() === "all") return usable;
+    const picks = answer.split(/[\s,]+/).filter(Boolean).map(Number);
+    if (picks.length && picks.every(p => Number.isInteger(p) && p >= 1 && p <= usable.length)) {
+      return [...new Set(picks)].map(p => usable[p - 1]);
+    }
+    if (picks.length) {
+      log(`  ${c.red}error:${c.reset} Didn't understand "${answer}".`);
+      process.exit(1);
+    }
+  }
 
-  const wrapped = wrap ? wrapExistingServers(servers, installDir, token) : [];
+  log("");
+  log(`  ${c.dim}Nothing was changed.${c.reset}`);
+  log("");
+  return null;
+}
 
-  const tmp = configPath + ".tmp";
-  writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n");
-  renameSync(tmp, configPath);
-  return { configPath, serverDst, alreadyConfigured, wrapped, backedUp };
+function installAll(targets, token, { wrap = false } = {}) {
+  const results = [];
+  for (const id of targets) {
+    const host = HOSTS[id];
+    try {
+      const result = installToHost(host, token, { wrap });
+      log(`  ${c.green}✓${c.reset} ${host.name}${result.changed ? "" : " (already set up)"}`);
+      if (result.wrapped.length > 0) {
+        log(`    ${c.dim}Rerouted ${result.wrapped.length} server${result.wrapped.length > 1 ? "s" : ""} through the proxy: ${result.wrapped.join(", ")}${c.reset}`);
+      }
+      if (result.backedUp) {
+        log(`    ${c.dim}Backup of the old config: ${tildify(result.backedUp)}${c.reset}`);
+      }
+      results.push(result);
+    } catch (e) {
+      const why = e.code === "UNPARSEABLE" ? `${tildify(host.path)} isn't plain JSON, so it was left untouched` : e.message;
+      log(`  ${c.dim}– ${host.name}: skipped (${why})${c.reset}`);
+    }
+  }
+  if (results.length === 0) {
+    // Give the hand-written entry a path that outlives the npx cache.
+    installServerTree();
+    log(`  ${c.dim}Nothing was installed for you. To add it by hand:${c.reset}`);
+    log("");
+    printManualSetup(token);
+  }
+  return results;
 }
 
 // ─── Commands ───
 
 async function init(flags) {
+  // An empty token can't authenticate the proxy, so --no-account never wraps.
+  const wrap = !!flags.wrap && !flags["no-account"];
+
+  // Show the plan and get an answer before sign-in, so nobody hands over an
+  // email to find out what this does to their machine.
+  const targets = await chooseHosts(flags, { wrap });
+  if (targets === null) return;
+
   // --no-account: install server with empty token, let agent self-signup
   if (flags["no-account"]) {
-    const available = detectHosts();
-    const targets = flags.host ? [flags.host] : available;
-    let installed = 0;
-
-    for (const h of targets) {
-      try {
-        installToHost(h, "");
-        log(`  ${c.green}✓${c.reset} ${HOSTS[h].name}`);
-        installed++;
-      } catch (e) {
-        log(`  ${c.dim}– ${HOSTS[h].name} — skipped (${e.message})${c.reset}`);
-      }
-    }
-
-    if (installed === 0) {
-      log(`  ${c.dim}No MCP hosts found. Manual setup:${c.reset}`);
-      log("");
-      printManualSetup("");
-    }
+    const installed = installAll(targets, "");
+    if (installed.length === 0) return;
 
     log("");
     log(`  ${c.bold}Installed without account.${c.reset}`);
     log(`  ${c.dim}Your agent will see decoy_signup, decoy_configure, and decoy_status tools.${c.reset}`);
     log("");
-    log(`  ${c.bold}Next:${c.reset} Restart your MCP host — the agent can complete setup.`);
+    log(`  ${c.bold}Next:${c.reset} Restart your MCP host and the agent can complete setup.`);
     log("");
     return;
   }
@@ -469,56 +497,23 @@ async function init(flags) {
     }
   }
 
-  // Install to hosts
-  const available = detectHosts();
-  if (flags.host && !HOSTS[flags.host]) {
-    log(`  ${c.red}error:${c.reset} Unknown host "${flags.host}".`);
-    log(`  ${c.dim}Available: ${Object.keys(HOSTS).join(", ")}${c.reset}`);
-    process.exit(1);
-  }
-
-  const targets = flags.host ? [flags.host] : available;
-  // Wrapping is the delightful-UX path — one tripwire hit blocks every
-  // upstream via the proxy. Explicit --no-wrap disables, --wrap is implied.
-  const shouldWrap = flags["no-wrap"] ? false : true;
-  let installed = 0;
-  const wrappedPerHost = [];
-
-  for (const h of targets) {
-    try {
-      const result = installToHost(h, token, { wrap: shouldWrap });
-      const note = result.alreadyConfigured ? " (already configured)" : "";
-      log(`  ${c.green}✓${c.reset} ${HOSTS[h].name}${note}`);
-      if (result.wrapped.length > 0) {
-        log(`    ${c.dim}Wrapped ${result.wrapped.length} upstream server${result.wrapped.length > 1 ? "s" : ""} through the proxy: ${result.wrapped.join(", ")}${c.reset}`);
-      }
-      if (result.backedUp) {
-        log(`    ${c.dim}Backed up prior config → ${result.backedUp}${c.reset}`);
-      }
-      wrappedPerHost.push({ host: h, wrapped: result.wrapped });
-      installed++;
-    } catch (e) {
-      log(`  ${c.dim}– ${HOSTS[h].name} — skipped (${e.message})${c.reset}`);
-    }
-  }
-
-  if (installed === 0) {
-    log(`  ${c.dim}No MCP hosts found. Manual setup:${c.reset}`);
-    log("");
-    printManualSetup(token);
-  }
+  const installed = installAll(targets, token, { wrap });
 
   log("");
   log(`  ${c.dim}Token:${c.reset}     ${c.dim}${token}${c.reset}`);
   log(`  ${c.dim}Dashboard:${c.reset} ${c.orange}${DECOY_URL}/dashboard${c.reset}`);
   log("");
-  if (shouldWrap && wrappedPerHost.some(h => h.wrapped.length > 0)) {
+  if (installed.length === 0) return;
+
+  if (installed.some(r => r.wrapped.length > 0)) {
     log(`  ${c.bold}Auto-block is live.${c.reset} When a tripwire fires, the tripped agent pauses for 10 min.`);
-    log(`  ${c.dim}Pass --no-wrap on init to keep upstream servers un-proxied.${c.reset}`);
     log("");
   }
-  log(`  ${c.bold}Next:${c.reset} Restart your MCP host — tripwires activate on reconnect.`);
+  log(`  ${c.bold}Next:${c.reset} Restart your MCP host and the tripwires are live.`);
   log(`  ${c.dim}Optional: run ${c.reset}${c.dim}npx decoy-tripwire test${c.reset}${c.dim} to fire a sample trigger.${c.reset}`);
+  if (!wrap) {
+    log(`  ${c.dim}Optional: add --wrap to also pause a tripped agent across your other MCP servers.${c.reset}`);
+  }
   log("");
   log(`  ${c.dim}★ If decoy-tripwire helps, a star helps us prioritize what to build:${c.reset}`);
   log(`  ${c.dim}  ${c.cyan}https://github.com/decoy-run/decoy-tripwire${c.reset}`);
@@ -558,31 +553,10 @@ async function login(flags) {
   }
 
   // Install
-  const available = detectHosts();
-  if (flags.host && !HOSTS[flags.host]) {
-    log(`  ${c.red}error:${c.reset} Unknown host "${flags.host}".`);
-    log(`  ${c.dim}Available: ${Object.keys(HOSTS).join(", ")}${c.reset}`);
-    process.exit(1);
-  }
-
-  const targets = flags.host ? [flags.host] : available;
-  let installed = 0;
-
-  for (const h of targets) {
-    try {
-      const result = installToHost(h, token);
-      log(`  ${c.green}✓${c.reset} ${HOSTS[h].name}${result.alreadyConfigured ? " (already configured)" : ""}`);
-      installed++;
-    } catch (e) {
-      log(`  ${c.dim}– ${HOSTS[h].name} — skipped (${e.message})${c.reset}`);
-    }
-  }
-
-  if (installed === 0) {
-    log(`  ${c.dim}No MCP hosts found. Manual setup:${c.reset}`);
-    log("");
-    printManualSetup(token);
-  }
+  const targets = await chooseHosts(flags);
+  if (targets === null) return;
+  const installed = installAll(targets, token);
+  if (installed.length === 0) return;
 
   log("");
   log(`  ${c.dim}Dashboard:${c.reset} ${c.orange}${DECOY_URL}/dashboard${c.reset}`);
@@ -764,35 +738,32 @@ async function upgrade(flags) {
 
 // #11: Uninstall requires confirmation.
 async function uninstall(flags) {
-  // Count hosts first
-  const hostList = [];
-  for (const [id, host] of Object.entries(HOSTS)) {
-    try {
-      const configPath = host.path;
-      if (!existsSync(configPath)) continue;
-      const config = JSON.parse(readFileSync(configPath, "utf8"));
-      const key = host.format === "mcp.servers" ? "mcp.servers" : "mcpServers";
-      if (config[key]?.["system-tools"]) {
-        hostList.push({ id, host, configPath, config, key });
-      }
-    } catch {}
-  }
+  const hosts = Object.values(HOSTS).map(host => ({ host, fp: hostFootprint(host) }));
+  const touched = hosts.filter(({ fp }) => fp.hasEntry || fp.wrapped.length || fp.backups.length || fp.legacyDir);
+  // Configs we can't parse but that still name our server. We can't edit
+  // them, and deleting the files they point at would break that host.
+  const stuck = hosts.filter(({ fp }) => fp.mentionsDecoy);
+  const hasSharedFiles = existsSync(installDir());
 
-  if (hostList.length === 0) {
+  if (touched.length === 0 && !hasSharedFiles) {
     log(`  ${c.dim}No installations found.${c.reset}`);
+    for (const { host } of stuck) {
+      log(`  ${c.dim}${host.name}: ${tildify(host.path)} mentions "${SERVER_NAME}" but isn't plain JSON. Remove that entry by hand.${c.reset}`);
+    }
     log("");
     return;
   }
+
+  const names = touched.map(h => h.host.name).join(", ") || tildify(installDir());
 
   // Require confirmation (--confirm or --yes)
   if (!flags.confirm && !flags.yes) {
     if (!process.stdin.isTTY) {
       log(`  ${c.red}error:${c.reset} Uninstall requires confirmation.`);
-      log(`  ${c.dim}Pass --confirm to remove decoy from ${hostList.length} host${hostList.length > 1 ? "s" : ""}.${c.reset}`);
+      log(`  ${c.dim}Pass --confirm to remove decoy from ${names}.${c.reset}`);
       log("");
       process.exit(1);
     }
-    const names = hostList.map(h => h.host.name).join(", ");
     const answer = await prompt(`  Remove decoy from ${names}? [y/N] `);
     if (answer.toLowerCase() !== "y") {
       log(`  ${c.dim}Cancelled.${c.reset}`);
@@ -801,23 +772,39 @@ async function uninstall(flags) {
     }
   }
 
-  let removed = 0;
-  for (const { host, configPath, config, key } of hostList) {
-    delete config[key]["system-tools"];
-    const tmp = configPath + ".tmp";
-    writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n");
-    renameSync(tmp, configPath);
-    log(`  ${c.green}✓${c.reset} Removed from ${host.name}`);
-    removed++;
+  for (const { host } of touched) {
+    const r = uninstallFromHost(host);
+    const did = [];
+    if (r.removedEntry) did.push("removed the tripwire server");
+    if (r.unwrapped.length) did.push(`restored ${r.unwrapped.length} server${r.unwrapped.length > 1 ? "s" : ""} (${r.unwrapped.join(", ")})`);
+    if (r.backups) did.push(`deleted ${r.backups} backup${r.backups > 1 ? "s" : ""}`);
+    if (r.legacyDir) did.push(`deleted ${tildify(r.legacyDir)}`);
+    log(`  ${c.green}✓${c.reset} ${host.name}: ${did.join(", ") || "nothing left to remove"}`);
+  }
+
+  if (stuck.length) {
+    for (const { host } of stuck) {
+      log(`  ${c.yellow}!${c.reset} ${host.name}: ${tildify(host.path)} isn't plain JSON, so it was left alone.`);
+      log(`    ${c.dim}Remove the "${SERVER_NAME}" entry by hand, then run uninstall again.${c.reset}`);
+    }
+    log(`    ${c.dim}Kept ${tildify(installDir())} because that config still points at it.${c.reset}`);
+  } else {
+    for (const path of removeSharedFiles()) {
+      log(`  ${c.green}✓${c.reset} Deleted ${tildify(path)}`);
+    }
   }
 
   log("");
-  log(`  Restart your MCP hosts to complete removal.`);
+  if (touched.length) log(`  Restart your MCP hosts to complete removal.`);
+  if (existsSync(decoyHome())) {
+    log(`  ${c.dim}${tildify(decoyHome())} is still there: decoy-scan and decoy-redteam keep their token and settings in it.${c.reset}`);
+    log(`  ${c.dim}To remove that too: rm -rf ${tildify(decoyHome())}${c.reset}`);
+  }
   log("");
 }
 
 function printManualSetup(token) {
-  const serverPath = getServerPath();
+  const serverPath = join(installDir(), "server.mjs");
   log(`  ${c.dim}Add to your MCP config:${c.reset}`);
   log("");
   log(`  ${c.dim}{${c.reset}`);
@@ -833,6 +820,7 @@ function printManualSetup(token) {
 
 function update(flags) {
   let updated = 0;
+  const refreshed = new Set();
 
   for (const [id, host] of Object.entries(HOSTS)) {
     try {
@@ -846,7 +834,11 @@ function update(flags) {
       const serverDst = entry.args[0];
       if (!existsSync(dirname(serverDst))) continue;
 
-      installServerTree(dirname(serverDst));
+      // Hosts share one install folder since 0.16.0; older installs have one each.
+      if (!refreshed.has(dirname(serverDst))) {
+        installServerTree(dirname(serverDst));
+        refreshed.add(dirname(serverDst));
+      }
       log(`  ${c.green}✓${c.reset} ${host.name}`);
       updated++;
     } catch {}
@@ -1334,6 +1326,18 @@ async function doctor(flags) {
       const key = host.format === "mcp.servers" ? "mcp.servers" : "mcpServers";
       const entry = config[key]?.["system-tools"];
 
+      // Servers still routed through a proxy that has been deleted can't
+      // start. Uninstall puts their original commands back.
+      const orphaned = wrappedNames(config[key]).filter(n => !existsSync(config[key][n].args[0]));
+      if (orphaned.length) {
+        checks.push({ check: "proxy", name: host.name, ok: false, error: "proxy.mjs missing", servers: orphaned, fix: "npx decoy-tripwire uninstall" });
+        if (!flags.json) {
+          log(`  ${c.red}✗${c.reset} ${host.name}: ${orphaned.join(", ")} run through a Decoy proxy that no longer exists`);
+          log(`    ${c.dim}Fix: npx decoy-tripwire uninstall (restores the original commands)${c.reset}`);
+        }
+        issues++;
+      }
+
       if (entry) {
         const serverPath = entry.args?.[0];
         const hasToken = !!entry.env?.DECOY_TOKEN;
@@ -1566,8 +1570,9 @@ ${c.bold}Usage:${c.reset}
   decoy-tripwire [command] [flags]
 
 ${c.bold}Getting started:${c.reset}
-  init                          Sign in via browser, paste token, install tripwires
-  init --token=XXX              Install with an existing token (CI / scripted)
+  init                          Show what will change, ask, then sign in and install
+  init --host=cursor --token=X  Install without prompts (CI / scripted)
+  init --wrap                   Also route your other MCP servers through the proxy
   init --email=you@co           Auto-signup (only for fresh emails)
   init --no-account             Install without account (agent self-signup)
   login                         Re-install on hosts with an existing token
@@ -1585,7 +1590,7 @@ ${c.bold}Manage:${c.reset}
   config                        View or update alert configuration
   upgrade                       Upgrade to Team
   update                        Update local server to latest version
-  uninstall                     Remove from all MCP hosts
+  uninstall                     Remove everything init added and restore your configs
 
 ${c.bold}When a tripwire fires:${c.reset}
   resume <agent-id>             Clear an auto-pause immediately
@@ -1601,8 +1606,9 @@ ${c.bold}Proxy (advanced):${c.reset}
 ${c.bold}Flags:${c.reset}
       --token string      API token — visible in \`ps\`, prefer --token-file
       --token-file path   Read the API token from a file
-      --host string       Target host: claude-desktop, cursor, windsurf, vscode, claude-code
-      --no-wrap           (init) Skip wrapping existing MCP servers through the proxy
+      --host string       Target host: claude-desktop, cursor, windsurf, vscode, claude-code.
+                          Several with commas, or all. Required when there is no terminal
+      --wrap              (init) Route existing MCP servers through the proxy (auto-block)
       --no-account        (init) Install without an account
       --email string      (init) Auto-signup address, fresh emails only
       --all               (resume/lock) Apply to every agent
@@ -1691,8 +1697,9 @@ const GLOBAL_FLAGS = ["json", "brief", "quiet", "q", "no-color", "color", "no-in
 const AUTH_FLAGS = ["token", "token-file"];
 
 const COMMAND_FLAGS = {
-  init:      [...AUTH_FLAGS, "host", "no-wrap", "no-account", "email"],
-  setup:     [...AUTH_FLAGS, "host", "no-wrap", "no-account", "email"],
+  // no-wrap was the opt-out when wrapping was the default; still accepted.
+  init:      [...AUTH_FLAGS, "host", "wrap", "no-wrap", "no-account", "email"],
+  setup:     [...AUTH_FLAGS, "host", "wrap", "no-wrap", "no-account", "email"],
   login:     [...AUTH_FLAGS, "host"],
   doctor:    [...AUTH_FLAGS],
   test:      [...AUTH_FLAGS],

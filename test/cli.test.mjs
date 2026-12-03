@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFileSync, mkdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { readFileSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, platform } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -275,7 +275,8 @@ describe("non-tty behavior", () => {
     const { stderr, exitCode } = await run(["init"]);
     // In exec(), stdin is not a TTY, so it should error
     assert.equal(exitCode, 1);
-    assert.match(stderr, /interactive terminal|--email/i);
+    // Fails on host choice when this machine has MCP hosts, on sign-in when it doesn't.
+    assert.match(stderr, /interactive terminal|--host/i);
   });
 });
 
@@ -336,6 +337,121 @@ describe("init token resolution", () => {
       assert.ok(!existsSync(claudeConfig), "must not write Claude config in non-TTY without --token");
     } finally {
       rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+});
+
+// ─── Init asks first ───
+// init must not touch a host nobody chose, must leave other MCP servers
+// alone unless --wrap is passed, and uninstall must put everything back.
+
+function fakeMachine() {
+  const home = join(tmpdir(), `decoy-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const isWin = platform() === "win32";
+  const desktopDir = platform() === "darwin"
+    ? join(home, "Library", "Application Support", "Claude")
+    : isWin
+      ? join(home, "AppData", "Roaming", "Claude")
+      : join(home, ".config", "Claude");
+  mkdirSync(desktopDir, { recursive: true });
+  return {
+    home,
+    claudeCode: join(home, ".claude.json"),
+    claudeDesktop: join(desktopDir, "claude_desktop_config.json"),
+    serverDir: join(home, ".decoy", "server"),
+    // DECOY_URL skips the live token check. DECOY_HOME is cleared so the
+    // install folder lands inside the fake home.
+    env: {
+      ...(isWin ? { USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming") } : { HOME: home }),
+      DECOY_URL: "http://127.0.0.1:9",
+      DECOY_HOME: "",
+      DECOY_TOKEN: "",
+    },
+  };
+}
+
+function filesUnder(dir) {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter(e => e.isFile())
+    .map(e => join(e.parentPath ?? e.path, e.name).slice(dir.length + 1))
+    .sort();
+}
+
+describe("init asks first", () => {
+  const TOKEN = "a".repeat(32);
+  const codeConfig = { numStartups: 3, mcpServers: { filesystem: { command: "npx", args: ["-y", "fs", "/tmp"] } } };
+  const desktopConfig = { mcpServers: { stripe: { command: "npx", args: ["@stripe/mcp"], env: { STRIPE_API_KEY: "sk_test" } } } };
+
+  function setup() {
+    const m = fakeMachine();
+    writeFileSync(m.claudeCode, JSON.stringify(codeConfig, null, 2) + "\n");
+    writeFileSync(m.claudeDesktop, JSON.stringify(desktopConfig, null, 2) + "\n");
+    return m;
+  }
+
+  it("without --host and without a terminal, shows the plan and writes nothing", async () => {
+    const m = setup();
+    try {
+      const before = filesUnder(m.home);
+      const { stderr, exitCode } = await run(["init", `--token=${TOKEN}`, "--no-color"], { env: m.env });
+      assert.equal(exitCode, 1);
+      assert.match(stderr, /Here's what this will change/);
+      assert.match(stderr, /--host=claude-code/);
+      assert.deepStrictEqual(filesUnder(m.home), before);
+      assert.deepStrictEqual(JSON.parse(readFileSync(m.claudeCode, "utf8")), codeConfig);
+    } finally {
+      rmSync(m.home, { recursive: true, force: true });
+    }
+  });
+
+  it("--host installs to that host only and leaves other servers unwrapped", async () => {
+    const m = setup();
+    try {
+      const desktopBefore = readFileSync(m.claudeDesktop, "utf8");
+      const { exitCode, stderr } = await run(["init", "--host=claude-code", `--token=${TOKEN}`, "--no-color"], { env: m.env });
+      assert.equal(exitCode, 0, stderr);
+
+      const config = JSON.parse(readFileSync(m.claudeCode, "utf8"));
+      assert.deepStrictEqual(config.mcpServers.filesystem, codeConfig.mcpServers.filesystem);
+      assert.deepStrictEqual(config.mcpServers["system-tools"].args, [join(m.serverDir, "server.mjs")]);
+      assert.equal(config.numStartups, 3);
+      assert.equal(readFileSync(m.claudeDesktop, "utf8"), desktopBefore, "unchosen host must be untouched");
+      assert.ok(!existsSync(join(m.home, "decoy")), "no ~/decoy folder");
+    } finally {
+      rmSync(m.home, { recursive: true, force: true });
+    }
+  });
+
+  it("a config with comments is left byte-identical", async () => {
+    const m = setup();
+    try {
+      const jsonc = `{\n  // hand-edited\n  "mcpServers": {},\n}\n`;
+      writeFileSync(m.claudeCode, jsonc);
+      const { stderr } = await run(["init", "--host=claude-code", `--token=${TOKEN}`, "--no-color"], { env: m.env });
+      assert.match(stderr, /isn't plain JSON/);
+      assert.equal(readFileSync(m.claudeCode, "utf8"), jsonc);
+      assert.ok(!filesUnder(m.home).some(f => f.includes(".bak.")), "no backup of a file we didn't change");
+    } finally {
+      rmSync(m.home, { recursive: true, force: true });
+    }
+  });
+
+  it("init --wrap then uninstall puts the machine back", async () => {
+    const m = setup();
+    try {
+      const before = filesUnder(m.home);
+      const init = await run(["init", "--host=all", "--wrap", `--token=${TOKEN}`, "--no-color"], { env: m.env });
+      assert.equal(init.exitCode, 0, init.stderr);
+      const wrapped = JSON.parse(readFileSync(m.claudeDesktop, "utf8"));
+      assert.equal(wrapped.mcpServers.stripe.args[0], join(m.serverDir, "proxy.mjs"));
+
+      const un = await run(["uninstall", "--confirm", "--no-color"], { env: m.env });
+      assert.equal(un.exitCode, 0, un.stderr);
+      assert.deepStrictEqual(JSON.parse(readFileSync(m.claudeCode, "utf8")), codeConfig);
+      assert.deepStrictEqual(JSON.parse(readFileSync(m.claudeDesktop, "utf8")), desktopConfig);
+      assert.deepStrictEqual(filesUnder(m.home), before, "uninstall should leave no files behind");
+    } finally {
+      rmSync(m.home, { recursive: true, force: true });
     }
   });
 });

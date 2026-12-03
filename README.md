@@ -26,21 +26,25 @@ Every decoy returns a realistic error (timeout, permission denied). The agent se
 npx decoy-tripwire init
 ```
 
-That's it. `init` signs you up, installs the local proxy, wraps your existing MCP servers, and drops the tripwires. Restart your MCP host — tripwires are live.
+`init` shows you exactly what it will change and asks before it writes anything. Say yes and it adds one MCP server (the tripwires) to the host you pick, and puts the server files in `~/.decoy/server`. Your other MCP servers are not touched. Restart your MCP host and the tripwires are live.
 
-When a tripwire fires:
+When a tripwire fires, you get an alert and the full context appears in your [dashboard](https://app.decoy.run/dashboard).
+
+Want the agent stopped as well? `init --wrap` also routes your existing MCP servers through a local proxy. Then, when a tripwire fires:
 - The compromised agent is paused for 10 minutes (auto-expires)
 - A desktop notification surfaces which tool was tripped
 - Every wrapped MCP server denies subsequent calls from that agent in sub-ms
-- Full context appears in your [dashboard](https://app.decoy.run/dashboard)
+
+`npx decoy-tripwire uninstall` removes the tripwire server, restores any server it wrapped to its original command, and deletes the files and backups it created.
 
 Clear the pause early with `npx decoy-tripwire resume <agent-id>`.
 
 ## 🧑‍💻 Install
 
 ```bash
-npx decoy-tripwire init                    # Sign up and install (wraps upstreams by default)
-npx decoy-tripwire init --no-wrap          # Install without wrapping existing MCP servers
+npx decoy-tripwire init                    # Show the plan, ask, then sign up and install
+npx decoy-tripwire init --host=cursor      # Pick the host up front (required in CI; commas or `all` for several)
+npx decoy-tripwire init --wrap             # Also route existing MCP servers through the proxy (auto-block)
 npx decoy-tripwire login --token=xxx       # Log in with an existing token
 ```
 
@@ -71,7 +75,7 @@ npx decoy-tripwire lockdown on             # Any tripwire hit pauses every agent
 npx decoy-tripwire agents                  # List connected agents
 npx decoy-tripwire config                  # View alert configuration
 npx decoy-tripwire upgrade                 # Upgrade to Team (via dashboard)
-npx decoy-tripwire uninstall --confirm     # Remove from all MCP hosts
+npx decoy-tripwire uninstall --confirm     # Remove everything init added, restore wrapped servers
 ```
 
 All commands support `--json` for scripting and `--token-file=PATH` to override
@@ -113,7 +117,7 @@ Plus dynamically generated tools from 6 threat categories (cloud infrastructure,
 
 ## 🧠 How auto-block works
 
-`init` rewrites each MCP host config so upstream servers run through `node proxy.mjs -- <original command>`. The proxy intercepts every `tools/call`:
+Auto-block is opt-in. `init --wrap` rewrites the MCP host config so upstream servers run through `node proxy.mjs -- <original command>`. The proxy intercepts every `tools/call`:
 
 1. Checks the shared pause registry at `~/.decoy/pause.json` — if the agent is paused, denies immediately.
 2. If the call is a tripwire, returns a fake error and writes a 10-min pause entry for the agent.

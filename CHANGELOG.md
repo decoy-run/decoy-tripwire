@@ -4,6 +4,47 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.0] - 2026-12-03
+
+`init` now asks before it changes anything, and `uninstall` puts everything back.
+
+### Changed
+- **`init` shows what it will change and waits for a yes.** It lists the
+  config file it will edit for each MCP host and the folder it will create,
+  before sign-in. With one host found it asks to go ahead; with several it asks
+  which.
+- **`init` no longer installs to every host it finds.** Pick with the prompt
+  or `--host`, which now takes several (`--host=cursor,claude-code`) or
+  `all`. **Breaking for scripts:** without a terminal, `init` and `login`
+  exit 1 unless `--host` is passed. Add `--host=all` for the old behaviour.
+- **Existing MCP servers are left alone by default.** Routing them through the
+  proxy (auto-block) is now opt-in with `init --wrap`. `--no-wrap` is still
+  accepted and does nothing.
+- **One install folder, `~/.decoy/server`**, instead of a `decoy/` folder
+  beside every host config (for Claude Code that was `~/decoy`). Running
+  `init` on an existing install moves it over and removes the old folder.
+- A backup is only written when the config actually changes.
+
+### Fixed
+- **`init` could replace a config it failed to parse.** A file with comments
+  or trailing commas, which VS Code `settings.json` allows, was overwritten
+  with one containing only the Decoy entry (the original was kept as a
+  `.bak` file). Such configs are now skipped and never written.
+- **`uninstall` left servers routed through the proxy.** It removed the
+  tripwire entry only, so deleting the Decoy files afterwards broke every
+  wrapped server. It now restores each wrapped server's original command,
+  and removes the installed files, the backups `init` made, and old per-host
+  `decoy/` folders. If you removed an earlier version by hand and your MCP
+  servers stopped starting, run `npx decoy-tripwire@latest uninstall`.
+- **`init` created a Claude Desktop config on machines without Claude
+  Desktop.**
+- Wrapping dropped keys other than `command`, `args` and `env` (such as
+  `cwd`) from a server entry.
+
+### Added
+- **`doctor` reports servers routed through a proxy that no longer exists**,
+  with the fix.
+
 ## [0.15.0] - 2026-11-30
 
 ### Fixed
