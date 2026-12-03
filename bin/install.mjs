@@ -28,7 +28,7 @@ export function legacyInstallDir(configPath) {
 }
 
 export function serversKey(host) {
-  return host.format === "mcp.servers" ? "mcp.servers" : "mcpServers";
+  return host.format;
 }
 
 // "unparseable" covers JSON with comments (VS Code settings) as well as

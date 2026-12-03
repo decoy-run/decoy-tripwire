@@ -18,7 +18,7 @@ Know when your agents are compromised. Decoy Tripwire drops decoy MCP tools alon
 
 Every decoy returns a realistic error (timeout, permission denied). The agent sees a broken real tool, not a detection. Attackers don't know they've been caught.
 
-**Works with:** Claude Desktop, Cursor, Windsurf, VS Code, Claude Code
+**Works with:** Claude Desktop, Claude Code, Cursor, VS Code
 
 ## 🚀 Get Started
 

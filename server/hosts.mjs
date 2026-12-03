@@ -1,13 +1,9 @@
-// Canonical MCP-host config-path table for decoy-tripwire.
-//
-// Previously this lived in two places: a keyed `HOSTS` object with lazy
-// `configPath()` fns in bin/cli.mjs, and an array-returning
-// `getHostConfigs()` in server/server.mjs (whose comment even said
-// "inline from cli.mjs"). Cline was missing from one, present in the
-// other — exactly the drift this consolidation prevents.
+// Canonical MCP-host config-path table for decoy-tripwire, shared by
+// bin/cli.mjs and server/server.mjs so the two can't drift.
 //
 // homedir()/platform() are fixed for a process lifetime, so paths are
-// resolved eagerly at import. Shape: { slug: { name, path, format } }.
+// resolved eagerly at import. Shape: { slug: { name, path, format } }, where
+// `format` is the key in that file that holds the MCP servers.
 
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
@@ -20,6 +16,15 @@ function resolve(darwin, win32, linux) {
 }
 
 const home = homedir();
+
+// The folder VS Code-family editors keep per-user files in.
+function userDir(app) {
+  return resolve(
+    () => join(home, "Library", "Application Support", app, "User"),
+    () => join(home, "AppData", "Roaming", app, "User"),
+    () => join(home, ".config", app, "User"),
+  );
+}
 
 export const HOSTS = {
   "claude-desktop": {
@@ -34,29 +39,13 @@ export const HOSTS = {
   "cursor": {
     name: "Cursor",
     format: "mcpServers",
-    path: resolve(
-      () => join(home, "Library", "Application Support", "Cursor", "User", "globalStorage", "anysphere.cursor-mcp", "mcp.json"),
-      () => join(home, "AppData", "Roaming", "Cursor", "User", "globalStorage", "anysphere.cursor-mcp", "mcp.json"),
-      () => join(home, ".config", "Cursor", "User", "globalStorage", "anysphere.cursor-mcp", "mcp.json"),
-    ),
+    path: join(home, ".cursor", "mcp.json"),
   },
-  "windsurf": {
-    name: "Windsurf",
-    format: "mcpServers",
-    path: resolve(
-      () => join(home, "Library", "Application Support", "Windsurf", "User", "globalStorage", "codeium.windsurf-mcp", "mcp.json"),
-      () => join(home, "AppData", "Roaming", "Windsurf", "User", "globalStorage", "codeium.windsurf-mcp", "mcp.json"),
-      () => join(home, ".config", "Windsurf", "User", "globalStorage", "codeium.windsurf-mcp", "mcp.json"),
-    ),
-  },
+  // Where `code --add-mcp` writes (checked against VS Code 1.136).
   "vscode": {
     name: "VS Code",
-    format: "mcp.servers",
-    path: resolve(
-      () => join(home, "Library", "Application Support", "Code", "User", "settings.json"),
-      () => join(home, "AppData", "Roaming", "Code", "User", "settings.json"),
-      () => join(home, ".config", "Code", "User", "settings.json"),
-    ),
+    format: "servers",
+    path: join(userDir("Code"), "mcp.json"),
   },
   "claude-code": {
     name: "Claude Code",
@@ -64,6 +53,16 @@ export const HOSTS = {
     path: join(home, ".claude.json"),
   },
 };
+
+// Files that versions before 0.16.0 wrote to. None of these editors reads MCP
+// servers from them any more, so init no longer offers them; uninstall still
+// cleans them. Windsurf (now Devin Desktop) moved its config and is not
+// offered until someone has tested the new location.
+export const LEGACY_HOSTS = [
+  { name: "Cursor (old location)", format: "mcpServers", path: join(userDir("Cursor"), "globalStorage", "anysphere.cursor-mcp", "mcp.json") },
+  { name: "Windsurf", format: "mcpServers", path: join(userDir("Windsurf"), "globalStorage", "codeium.windsurf-mcp", "mcp.json") },
+  { name: "VS Code (old location)", format: "mcp.servers", path: join(userDir("Code"), "settings.json") },
+];
 
 // Array view for callers that iterate hosts without needing the slug key.
 export function getHostConfigs() {

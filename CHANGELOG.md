@@ -41,6 +41,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Wrapping dropped keys other than `command`, `args` and `env` (such as
   `cwd`) from a server entry.
 
+- **Cursor and VS Code installs went to files those editors don't read.**
+  Cursor now installs to `~/.cursor/mcp.json` and VS Code to its user
+  `mcp.json` (the file `code --add-mcp` writes). If you installed to either
+  before, run `init` again. `uninstall` cleans the old locations.
+- **A cancelled `init` still created `~/.decoy/install_id` and sent a usage
+  event.** `init` and `login` now report only after you have agreed to the
+  install, and `uninstall` removes the install id and telemetry files when
+  no other Decoy tool is using `~/.decoy`.
+
+### Removed
+- **Windsurf is no longer an install target.** It has become Devin Desktop and
+  moved its MCP config; it will come back once the new location is tested.
+  `uninstall` still cleans up an existing Windsurf install.
+
 ### Added
 - **`doctor` reports servers routed through a proxy that no longer exists**,
   with the fix.

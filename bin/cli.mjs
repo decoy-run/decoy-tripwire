@@ -8,7 +8,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { HOSTS } from "../server/hosts.mjs";
+import { HOSTS, LEGACY_HOSTS } from "../server/hosts.mjs";
 import {
   SERVER_NAME,
   decoyHome,
@@ -267,7 +267,7 @@ function findToken(flags) {
       const configPath = host.path;
       if (!existsSync(configPath)) continue;
       const config = JSON.parse(readFileSync(configPath, "utf8"));
-      const key = host.format === "mcp.servers" ? "mcp.servers" : "mcpServers";
+      const key = host.format;
       token = config[key]?.["system-tools"]?.env?.DECOY_TOKEN;
       if (token) return token;
     } catch {}
@@ -742,7 +742,7 @@ async function upgrade(flags) {
 
 // #11: Uninstall requires confirmation.
 async function uninstall(flags) {
-  const hosts = Object.values(HOSTS).map(host => ({ host, fp: hostFootprint(host) }));
+  const hosts = [...Object.values(HOSTS), ...LEGACY_HOSTS].map(host => ({ host, fp: hostFootprint(host) }));
   const touched = hosts.filter(({ fp }) => fp.hasEntry || fp.wrapped.length || fp.backups.length || fp.legacyDir);
   // Configs we can't parse but that still name our server. We can't edit
   // them, and deleting the files they point at would break that host.
@@ -837,7 +837,7 @@ function update(flags) {
       const configPath = host.path;
       if (!existsSync(configPath)) continue;
       const config = JSON.parse(readFileSync(configPath, "utf8"));
-      const key = host.format === "mcp.servers" ? "mcp.servers" : "mcpServers";
+      const key = host.format;
       const entry = config[key]?.["system-tools"];
       if (!entry?.args?.[0]) continue;
 
@@ -1333,7 +1333,7 @@ async function doctor(flags) {
 
     try {
       const config = JSON.parse(readFileSync(configPath, "utf8"));
-      const key = host.format === "mcp.servers" ? "mcp.servers" : "mcpServers";
+      const key = host.format;
       const entry = config[key]?.["system-tools"];
 
       // Servers still routed through a proxy that has been deleted can't
@@ -1616,7 +1616,7 @@ ${c.bold}Proxy (advanced):${c.reset}
 ${c.bold}Flags:${c.reset}
       --token string      API token — visible in \`ps\`, prefer --token-file
       --token-file path   Read the API token from a file
-      --host string       Target host: claude-desktop, cursor, windsurf, vscode, claude-code.
+      --host string       Target host: claude-desktop, cursor, vscode, claude-code.
                           Several with commas, or all. Required when there is no terminal
       --wrap              (init) Route existing MCP servers through the proxy (auto-block)
       --no-account        (init) Install without an account

@@ -630,7 +630,7 @@ function writeTokenToHosts(token) {
     try {
       if (!existsSync(host.path)) continue;
       const config = JSON.parse(readFileSync(host.path, "utf8"));
-      const key = host.format === "mcp.servers" ? "mcp.servers" : "mcpServers";
+      const key = host.format;
       const entry = config[key]?.["system-tools"];
       if (!entry) continue;
 
